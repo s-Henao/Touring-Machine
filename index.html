@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Simulador Regex → Máquina de Turing (estático)</title>
+<link rel="stylesheet" href="styles.css" />
+<!-- mermaid for graph rendering -->
+<script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+</head>
+<body>
+<header>
+  <h1>Simulador: Expresiones regulares → DFA → Simulación</h1>
+  <p class="lead">Sube/usa la regex, genera el DFA y prueba cadenas. Todo en el navegador — listo para Netlify.</p>
+</header>
+
+<main>
+  <section class="card">
+    <h2>1. Define la expresión regular</h2>
+    <p class="small">Soportado: concatenación implícita, unión <code>|</code>, estrella <code>*</code>, paréntesis <code>()</code>. Ej.: <code>a*b*</code>, <code>(ab|ba)</code>.</p>
+    <div class="row">
+      <input id="regex" placeholder="Ingresa la regex, ej: a*b* or (a|b)*abb" />
+      <button id="buildBtn">Generar DFA</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>2. Probar una cadena</h2>
+    <div class="row">
+      <input id="inputStr" placeholder="cadena de prueba, ej: aaabb" />
+      <button id="loadBtn">Cargar cadena</button>
+      <button id="stepBtn">Paso</button>
+      <button id="playBtn">Play</button>
+      <button id="resetBtn">Reiniciar</button>
+      <label>Velocidad <input id="speed" type="range" min="100" max="2000" value="500" /></label>
+    </div>
+    <h4>Cinta</h4>
+    <div id="tape" class="tape"></div>
+    <div class="status"><strong>Estado:</strong> <span id="state">-</span> &nbsp;&nbsp;<strong>Resultado:</strong> <span id="result">-</span></div>
+    <h4>Traza</h4>
+    <div id="trace" class="trace">-</div>
+  </section>
+
+  <section class="card">
+    <h2>3. Grafo del DFA</h2>
+    <button id="graphBtn">Mostrar/Actualizar grafo</button>
+    <div id="graph" class="graph"></div>
+  </section>
+
+  <section class="card">
+    <h2>Imágenes extraídas del ZIP</h2>
+    <div class="images">
+    <img src="static/images/ejemplo.jpg" alt="project image" />
+    <img src="static/images/grafo_ejemplo.jpg" alt="project image" />
+  </div>
+  </section>
+</main>
+
+<footer>
+  <p>Generado para Netlify — proyecto estático</p>
+</footer>
+
+<script>
+/* Basic regex->postfix, postfix->NFA (Thompson), NFA->DFA (subset) implemented in JS.
+   This is a compact implementation adapted for the static site and educational purposes.
+*/
+
+// helper: insert explicit concatenation operator '.'
+function addConcat(regex){
+  let out = '';
+  let prev = '';
+  for(let i=0;i<regex.length;i++){
+    const c = regex[i];
+    if(c === ' ') continue;
+    if(prev !== ''){
+      const prevIsOperator = (prev === '|' || prev === '(');
+      const currIsOperator = (c === '|' || c === ')' || c === '*');
+      if(!prevIsOperator && !currIsOperator){
+        out += '.';
+      }
+    }
+    out += c;
+    prev = c;
+  }
+  return out;
+}
+
+// shunting-yard to postfix
+function toPostfix(regex){
+  const r = addConcat(regex);
+  const prec = {'*':3, '.':2, '|':1};
+  let output = [];
+  let stack = [];
+  for(const token of r){
+    if(token === '('){
+      stack.push(token);
+    } else if(token === ')'){
+      while(stack.length && stack[stack.length-1] !== '('){
+        output.push(stack.pop());
+      }
+      stack.pop();
+    } else if(token in prec){
+      while(stack.length && stack[stack.length-1] in prec && prec[stack[stack.length-1]] >= prec[token]){
+        output.push(stack.pop());
+      }
+      stack.push(token);
+    } else {
+      output.push(token);
+    }
+  }
+  while(stack.length) output.push(stack.pop());
+  return output.join('');
+}
+
+// Thompson construction to NFA, states are integers
+function postfixToNFA(postfix){
+  let stateCounter = 0;
+  function newState(){ return stateCounter++; }
+  function makeFrag(start, out){ return {start, out}; }
+
+  const stack = [];
+  const edges = {}; // map state -> {symbol: Set(dest)}
+  function addEdge(s, sym, t){
+    edges[s] = edges[s] || {};
+    edges[s][sym] = edges[s][sym] || new Set();
+    edges[s][sym].add(t);
+  }
+
+  for(const c of postfix){
+    if(c === '*'){
+      const f = stack.pop();
+      const s = newState(), e = newState();
+      addEdge(s, null, f.start);
+      addEdge(s, null, e);
+      for(const o of f.out){
+        addEdge(o, null, f.start);
+        addEdge(o, null, e);
+      }
+      stack.push(makeFrag(s, [e]));
+    } else if(c === '.'){
+      const f2 = stack.pop(), f1 = stack.pop();
+      for(const o of f1.out){
+        addEdge(o, null, f2.start);
+      }
+      stack.push(makeFrag(f1.start, f2.out));
+    } else if(c === '|'){
+      const f2 = stack.pop(), f1 = stack.pop();
+      const s = newState(), e = newState();
+      addEdge(s, null, f1.start); addEdge(s, null, f2.start);
+      for(const o of f1.out) addEdge(o, null, e);
+      for(const o of f2.out) addEdge(o, null, e);
+      stack.push(makeFrag(s, [e]));
+    } else {
+      const s = newState(), e = newState();
+      addEdge(s, c, e);
+      stack.push(makeFrag(s, [e]));
+    }
+  }
+  const frag = stack.pop();
+  // convert edges sets to arrays for JSON compatibility
+  const edgesObj = {};
+  for(const s in edges){
+    edgesObj[s] = {};
+    for(const sym in edges[s]){
+      edgesObj[s][sym === 'null' ? null : sym] = Array.from(edges[s][sym]);
+    }
+  }
+  return {edges: edgesObj, start: frag.start, accept: frag.out, nstates: stateCounter};
+}
+
+// epsilon-closure
+function epsClosure(states, edges){
+  const stack = [...states];
+  const res = new Set(states);
+  while(stack.length){
+    const s = stack.pop();
+    const rules = edges[s] || {};
+    const dests = rules[null] || [];
+    for(const d of dests){
+      if(!res.has(d)){
+        res.add(d);
+        stack.push(d);
+      }
+    }
+  }
+  return Array.from(res);
+}
+
+// NFA to DFA (subset)
+function nfaToDfa(nfa){
+  const edges = nfa.edges;
+  // build alphabet
+  const alphabet = new Set();
+  for(const s in edges){
+    for(const sym in edges[s]){
+      if(sym !== 'null' && sym !== 'None' && sym !== 'undefined'){
+        alphabet.add(sym);
+      }
+    }
+  }
+  const alphaArr = Array.from(alphabet);
+  const start = epsClosure([nfa.start], edges);
+  const dstateMap = {}; // key string->id
+  const dstates = [];
+  const trans = {};
+  function keyOf(arr){ return arr.slice().sort((a,b)=>a-b).join(','); }
+  dstateMap[keyOf(start)] = 0;
+  dstates.push(start);
+  const queue = [start];
+  while(queue.length){
+    const T = queue.shift();
+    const tid = dstateMap[keyOf(T)];
+    trans[tid] = {};
+    for(const a of alphaArr){
+      let U = new Set();
+      for(const n of T){
+        const rules = edges[n] || {};
+        const dests = rules[a] || [];
+        for(const d of dests) {
+          const clos = epsClosure([d], edges);
+          for(const c of clos) U.add(c);
+        }
+      }
+      if(U.size === 0) continue;
+      const Uarr = Array.from(U);
+      const k = keyOf(Uarr);
+      if(!(k in dstateMap)){
+        dstateMap[k] = dstates.length;
+        dstates.push(Uarr);
+        queue.push(Uarr);
+      }
+      trans[tid][a] = dstateMap[k];
+    }
+  }
+  // accept states
+  const accept = [];
+  for(const k in dstateMap){
+    const id = dstateMap[k];
+    const arr = k === '' ? [] : k.split(',').map(x=>parseInt(x));
+    for(const a of nfa.accept){
+      if(arr.indexOf(a) !== -1){ accept.push(id); break; }
+    }
+  }
+  return {states: Object.keys(dstateMap).length, alphabet: alphaArr, start: 0, accept, trans};
+}
+
+// render mermaid from dfa
+function dfaToMermaid(dfa){
+  let m = 'stateDiagram-v2\n';
+  for(const s in dfa.trans){
+    for(const sym in dfa.trans[s]){
+      const to = dfa.trans[s][sym];
+      const lab = sym;
+      m += `    S${s} --> S${to}: ${lab}\n`;
+    }
+  }
+  // mark accepts by notes
+  for(const a of dfa.accept){
+    m += `    state S${a} <<accept>>\n`;
+  }
+  return m;
+}
+
+// runner that simulates DFA via TM-like head moving right
+function makeRunnerFromDfa(dfa, input){
+  const tape = ['_'].concat(input.split('')).concat(['_']);
+  let head = 1;
+  let state = dfa.start;
+  let halted = false;
+  function step(){
+    if(halted) return {halted:true};
+    const sym = tape[head] === undefined ? '_' : tape[head];
+    const next = (dfa.trans[state] && dfa.trans[state][sym]) || null;
+    if(next === null || next === undefined){
+      halted = true;
+      document.getElementById('trace').innerHTML += `<div>No transition for (${state}, '${sym}') → REJECT</div>`;
+      state = 'REJECT';
+      document.getElementById('state').innerText = state;
+      return {halted:true, result:'reject'};
+    }
+    document.getElementById('trace').innerHTML += `<div>State ${state}, read '${sym}' → go ${next}</div>`;
+    state = next;
+    head++;
+    renderTape(tape, head);
+    document.getElementById('state').innerText = state;
+    if(dfa.accept.indexOf(state) !== -1){
+      halted = true;
+      return {halted:true, result:'accept'};
+    }
+    return {halted:false};
+  }
+  return {step, getTape:()=>tape, getHead:()=>head, getState:()=>state};
+}
+
+// UI
+let dfa = null;
+let runner = null;
+document.getElementById('buildBtn').onclick = () => {
+  const regex = document.getElementById('regex').value.trim();
+  if(!regex){ alert('Escribe una regex'); return; }
+  try{
+    const postfix = toPostfix(regex);
+    const nfa = postfixToNFA(postfix);
+    dfa = nfaToDfa(nfa);
+    document.getElementById('trace').innerHTML = '<div><b>DFA generado desde regex</b></div>';
+    alert('DFA generado. Mostrar grafo para visualizar.');
+  }catch(e){
+    alert('Error generating DFA: ' + e);
+  }
+};
+
+document.getElementById('graphBtn').onclick = () => {
+  if(!dfa){ alert('Genera la máquina primero'); return; }
+  const code = dfaToMermaid(dfa);
+  document.getElementById('graph').innerHTML = `<pre class='mermaid'>${code}</pre>`;
+  mermaid.init(undefined, document.querySelectorAll('.mermaid'));
+};
+
+document.getElementById('loadBtn').onclick = () => {
+  const input = document.getElementById('inputStr').value.trim();
+  if(!dfa){ alert('Genera la máquina primero'); return; }
+  runner = makeRunnerFromDfa(dfa, input);
+  document.getElementById('trace').innerHTML = '<div><b>=== Inicio de traza ===</b></div>';
+  renderTape(runner.getTape(), runner.getHead());
+  document.getElementById('state').innerText = runner.getState();
+  document.getElementById('result').innerText = '-';
+};
+
+document.getElementById('stepBtn').onclick = () => {
+  if(!runner){ alert('Carga una cadena primero'); return; }
+  const r = runner.step();
+  if(r.halted) document.getElementById('result').innerText = r.result;
+};
+
+let playInterval = null;
+document.getElementById('playBtn').onclick = () => {
+  if(!runner){ alert('Carga una cadena primero'); return; }
+  if(playInterval){ clearInterval(playInterval); playInterval = null; document.getElementById('playBtn').innerText='Play'; return; }
+  document.getElementById('playBtn').innerText = 'Pause';
+  const speed = parseInt(document.getElementById('speed').value);
+  playInterval = setInterval(()=>{
+    const r = runner.step();
+    if(r.halted){ document.getElementById('result').innerText = r.result; clearInterval(playInterval); playInterval=null; document.getElementById('playBtn').innerText='Play'; }
+  }, speed);
+};
+
+document.getElementById('resetBtn').onclick = () => {
+  dfa = null; runner = null;
+  document.getElementById('tape').innerHTML = '';
+  document.getElementById('state').innerText = '-';
+  document.getElementById('result').innerText = '-';
+  document.getElementById('trace').innerHTML = '-';
+  document.getElementById('graph').innerHTML = '';
+  document.getElementById('regex').value = '';
+  document.getElementById('inputStr').value = '';
+};
+
+</script>
+</body>
+</html>
